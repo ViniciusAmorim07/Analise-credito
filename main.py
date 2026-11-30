@@ -680,7 +680,7 @@ async def analisar_cpf_endpoint(
         else f"{RELINQ_URL.rstrip('/')}/{cpf}"
     )
 
-    async with httpx.AsyncClient(timeout=20.0) as client:
+    async with httpx.AsyncClient(timeout=60.0) as client:
         try:
             response = await client.get(url_final, headers=headers)
             dados_api = response.json()
