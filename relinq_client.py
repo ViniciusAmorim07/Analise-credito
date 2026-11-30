@@ -22,7 +22,6 @@ async def consultar_api_relinq(cpf: str) -> dict:
     )
 
     timeout = httpx.Timeout(240.0, connect=30.0)
-    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
 
     try:
         async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
