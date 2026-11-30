@@ -670,8 +670,8 @@ async def analisar_cpf_endpoint(
 
     headers = {
         "Authorization": f"Bearer {RELINQ_TOKEN}",
-        "Content-Type": "application/json",
         "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     }
 
     url_final = (
@@ -680,12 +680,22 @@ async def analisar_cpf_endpoint(
         else f"{RELINQ_URL.rstrip('/')}/{cpf}"
     )
 
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+
+    async with httpx.AsyncClient(timeout=60.0, transport=transport) as client:
         try:
             response = await client.get(url_final, headers=headers)
+            if response.status_code != 200:
+                print(f"[RELINQ HTTP {response.status_code}] {response.text[:300]}")
+                return {
+                    "erro": f"Relinq retornou HTTP {response.status_code}: {response.text[:200]}"
+                }
             dados_api = response.json()
         except Exception as e:
-            return {"erro": f"Falha de conexão com a Relinq: {str(e)}"}
+            tipo_erro = type(e).__name__
+            detalhe = str(e) or repr(e)
+            print(f"[ERRO RELINQ] {tipo_erro}: {detalhe}")
+            return {"erro": f"Falha de conexão com a Relinq ({tipo_erro}): {detalhe}"}
 
     if "data" not in dados_api or not dados_api["data"]:
         return {"erro": f"A Relinq não retornou os dados esperados. Resposta bruta: {dados_api}"}
