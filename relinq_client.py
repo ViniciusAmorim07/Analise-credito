@@ -24,7 +24,7 @@ async def consultar_api_relinq(cpf: str) -> dict:
     timeout = httpx.Timeout(240.0, connect=30.0)
 
     try:
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as client:
+        async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.get(url_final, headers=headers)
     except httpx.TimeoutException as e:
         raise AppError(f"A Relinq demorou demais para responder ({type(e).__name__}).", status_code=504)
