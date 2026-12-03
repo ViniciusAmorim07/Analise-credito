@@ -18,6 +18,8 @@ def parse_data_flexivel(data_str: str):
     if not data_str:
         return None
     limpa = str(data_str).strip()
+    if "T" in limpa:
+        limpa = limpa.split("T")[0]
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y"):
         try:
             return datetime.strptime(limpa, fmt)
@@ -31,13 +33,74 @@ def calcular_idade_divida(data_str: str) -> int:
     return (datetime.now() - data_obj).days if data_obj else 0
 
 
+def extrair_idade_cliente(dados_data: dict, cpf_consultado: str = "") -> int | None:
+    chaves_nasc = ("dataNascimento", "dtNascimento", "nascimento", "data_nascimento")
+    crednet = as_dict(dados_data.get("crednet"))
+    consulta_credito = as_dict(crednet.get("consultaCredito"))
+
+    blocos_cadastrais = [
+        dados_data,
+        as_dict(dados_data.get("identificacao")),
+        as_dict(dados_data.get("dadosCadastrais")),
+        as_dict(dados_data.get("cadastral")),
+        as_dict(dados_data.get("pessoa")),
+        crednet,
+        consulta_credito,
+        as_dict(consulta_credito.get("identificacao")),
+        as_dict(consulta_credito.get("dadosCadastrais")),
+        as_dict(consulta_credito.get("cadastral")),
+        as_dict(consulta_credito.get("pessoa")),
+    ]
+
+    data_nasc = None
+    for bloco in blocos_cadastrais:
+        for chave in chaves_nasc:
+            if bloco.get(chave):
+                data_nasc = parse_data_flexivel(str(bloco[chave]))
+                if data_nasc:
+                    break
+        if data_nasc:
+            break
+
+    if not data_nasc:
+        def buscar_recursivo(obj):
+            if isinstance(obj, dict):
+                doc = "".join(filter(str.isdigit, str(obj.get("cpf") or "")))
+                if doc and cpf_consultado and doc != cpf_consultado:
+                    return None
+                for chave in chaves_nasc:
+                    if obj.get(chave):
+                        dt = parse_data_flexivel(str(obj[chave]))
+                        if dt:
+                            return dt
+                for k, v in obj.items():
+                    if k == "partes":
+                        continue
+                    encontrado = buscar_recursivo(v)
+                    if encontrado:
+                        return encontrado
+            elif isinstance(obj, list):
+                for item in obj:
+                    encontrado = buscar_recursivo(item)
+                    if encontrado:
+                        return encontrado
+            return None
+
+        data_nasc = buscar_recursivo(dados_data)
+
+    if not data_nasc:
+        return None
+
+    hoje = datetime.now()
+    idade = hoje.year - data_nasc.year - ((hoje.month, hoje.day) < (data_nasc.month, data_nasc.day))
+    return idade if 0 <= idade <= 120 else None
+
 def extrair_texto_campo(obj, chave: str, padrao: str = "") -> str:
     if isinstance(obj, dict):
         return str(obj.get(chave) or padrao)
     if isinstance(obj, str):
         return obj
     return padrao
-
 
 def extrair_processos_unicos(dados_data: dict) -> list:
     processos = []
@@ -412,6 +475,13 @@ def processar_parecer_completo(dados_api: dict, cpf: str, nome_usuario: str) -> 
         pontos += 1
     elif perc_protesto <= 35.0:
         pontos += 0.5
+
+    idade_cliente = extrair_idade_cliente(data, cpf)
+    if idade_cliente is not None and idade_cliente < 23:
+        pontos -= 1.0
+    pontos = round(pontos, 2)
+    reprovacao_locadora = qtd_dividas_locadora > 1
+    status_financeiro = "REPROVADO" if (reprovacao_locadora or pontos < 5.0) else "APROVADO"
 
     reprovacao_locadora = qtd_dividas_locadora > 1
     status_financeiro = "REPROVADO" if (reprovacao_locadora or pontos < 5.0) else "APROVADO"
