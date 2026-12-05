@@ -5,9 +5,11 @@ from fastapi.responses import JSONResponse
 
 from core import (
     AppError,
+    CUSTO_UNITARIO_CONSULTA,
     gerar_token_sessao,
     validar_token_sessao,
     supabase_request,
+    obter_saldo_diario,
 )
 from relinq_client import consultar_api_relinq
 from motor_analise import processar_parecer_completo
@@ -55,14 +57,21 @@ async def login_endpoint(dados: dict = Body(...)):
     if user.get("senha") != senha_input:
         raise AppError("Login ou senha incorretos.", status_code=401)
 
+    saldo_inicial = await obter_saldo_diario(user["login"], user.get("perfil", "vendedor"))
     return {
-        "token": gerar_token_sessao(user),
-        "usuario": {
-            "nome": user["nome"],
-            "login": user["login"],
-            "perfil": user.get("perfil", "vendedor"),
-        },
-    }
+    "token": gerar_token_sessao(user),
+    "usuario": {
+        "nome": user["nome"],
+        "login": user["login"],
+        "perfil": user.get("perfil", "vendedor"),
+    },
+    "saldo": saldo_inicial,
+}
+
+@app.get("/saldo/")
+async def consultar_saldo_endpoint(authorization: str | None = Header(default=None)):
+    usuario = validar_token_sessao(authorization)
+    return await obter_saldo_diario(usuario["login"], usuario.get("perfil", "vendedor"))
 
 
 # ---------------------------------------------------------
@@ -203,6 +212,7 @@ async def analisar_cpf_endpoint(
         if resultado_salvo:
             resultado_salvo["status"] = "CONCLUIDO"
             resultado_salvo["consultado_por"] = usuario_logado["nome"]
+            resultado_salvo["saldo"] = await obter_saldo_diario(usuario_logado["login"], usuario_logado.get("perfil", "vendedor"))
             resultado_salvo["bloqueio_60_dias"] = {
                 "ativo": True,
                 "mensagem": (
@@ -214,6 +224,7 @@ async def analisar_cpf_endpoint(
                 "consultado_por_original": anterior["usuario_nome"],
                 "dias_restantes": dias_restantes,
                 "economia_brl": 10.49,
+                
             }
             return resultado_salvo
 
@@ -233,6 +244,16 @@ async def analisar_cpf_endpoint(
 
     if em_andamento:
         return {"status": "PROCESSANDO", "cpf": cpf}
+
+    saldo_atual = await obter_saldo_diario(usuario_logado["login"], usuario_logado.get("perfil", "vendedor"))
+    if not saldo_atual["ilimitado"] and saldo_atual["saldo_restante"] < CUSTO_UNITARIO_CONSULTA:
+        return {
+        "erro": (
+            f"Saldo diário insuficiente (R$ {saldo_atual['saldo_restante']:.2f} restante). "
+            "Consultas repetidas dentro de 60 dias continuam liberadas."
+        ),
+        "saldo": saldo_atual,
+    }
 
     # C) Abre protocolo na fila e dispara em segundo plano
     criado = await supabase_request(
@@ -259,8 +280,8 @@ async def analisar_cpf_endpoint(
         cpf,
         usuario_logado["nome"],
     )
-
-    return {"status": "PROCESSANDO", "cpf": cpf}
+    saldo_pos_reserva = await obter_saldo_diario(usuario_logado["login"], usuario_logado.get("perfil", "vendedor"))
+    return {"status": "PROCESSANDO", "cpf": cpf, "cpf": cpf, "saldo": saldo_pos_reserva}
 
 
 # ---------------------------------------------------------
@@ -268,7 +289,7 @@ async def analisar_cpf_endpoint(
 # ---------------------------------------------------------
 @app.get("/status-cpf/{cpf}")
 async def status_cpf_endpoint(cpf: str, authorization: str | None = Header(default=None)):
-    validar_token_sessao(authorization)
+    usuario = validar_token_sessao(authorization)
     cpf_limpo = "".join(filter(str.isdigit, cpf))
 
     registros = await supabase_request(
@@ -289,11 +310,17 @@ async def status_cpf_endpoint(cpf: str, authorization: str | None = Header(defau
     status_proc = ultimo.get("status_processamento") or "CONCLUIDO"
 
     if status_proc == "CONCLUIDO":
+        saldo_atualizado = await obter_saldo_diario(usuario["login"], usuario.get("perfil", "vendedor"))
         resultado = ultimo.get("resultado_json") or {}
-        return {"status": "CONCLUIDO", **resultado}
+        return {"status": "CONCLUIDO", "saldo": saldo_atualizado, **resultado}
 
     if status_proc == "ERRO":
-        return {"status": "ERRO", "erro": ultimo.get("erro_detalhe") or "Falha ao consultar a Relinq."}
+        saldo_atualizado = await obter_saldo_diario(usuario["login"], usuario.get("perfil", "vendedor"))
+        return {
+            "status": "ERRO",
+            "erro": ultimo.get("erro_detalhe") or "Falha ao consultar a Relinq.",
+            "saldo": saldo_atualizado,
+        }
 
     dt_criado = datetime.fromisoformat(str(ultimo["consultado_em"]).replace("Z", "+00:00"))
     if (datetime.now(timezone.utc) - dt_criado) > timedelta(minutes=5):

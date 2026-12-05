@@ -6,9 +6,12 @@ import base64
 import hashlib
 import httpx
 from dotenv import load_dotenv
+from datetime import datetime, timedelta, timezone
 
 load_dotenv()
 
+CUSTO_UNITARIO_CONSULTA = 10.49
+FUSO_BR = timezone(timedelta(hours=-3))
 
 def _limpar_env(chave: str, padrao: str = "") -> str:
     return (os.getenv(chave) or padrao).strip().strip('"').strip("'")
@@ -128,3 +131,55 @@ async def supabase_request(
         raise AppError(f"Erro ao comunicar com o banco ({resp.status_code}).", status_code=500)
 
     return resp.json() if resp.content else []
+
+async def obter_saldo_diario(usuario_login: str, perfil: str = "vendedor") -> dict:
+    usuarios = await supabase_request(
+        "GET",
+        "usuarios",
+        params={"login": f"eq.{usuario_login}", "select": "limite_diario_brl", "limit": "1"},
+    )
+    limite_raw = usuarios[0].get("limite_diario_brl") if usuarios else None
+
+    # Se não houver limite definido (ex: admin), retorna ilimitado
+    if limite_raw is None:
+        return {
+            "ilimitado": True,
+            "limite_diario": 0.0,
+            "gasto_hoje": 0.0,
+            "saldo_restante": 0.0,
+        }
+
+    limite_diario = as_float(limite_raw)
+
+    # Início do dia atual no horário de Brasília convertido para UTC
+    inicio_dia_br = datetime.now(FUSO_BR).replace(hour=0, minute=0, second=0, microsecond=0)
+    inicio_dia_utc = inicio_dia_br.astimezone(timezone.utc).isoformat()
+
+    # Busca apenas consultas pagas hoje (ignora BLOQUEIO_60D_CACHE e ERRO_RELINQ)
+    logs_hoje = await supabase_request(
+        "GET",
+        "logs_consultas",
+        params={
+            "usuario_login": f"eq.{usuario_login}",
+            "consultado_em": f"gte.{inicio_dia_utc}",
+            "select": "origem,status_processamento,custo_consulta",
+        },
+    )
+
+    gasto_hoje = 0.0
+    for item in logs_hoje:
+        origem = item.get("origem")
+        status_proc = item.get("status_processamento")
+        # Conta consultas concluídas na Relinq e reservas em andamento na fila
+        if origem == "API_RELINQ":
+            gasto_hoje += as_float(item.get("custo_consulta") or CUSTO_UNITARIO_CONSULTA)
+        elif origem == "FILA_RELINQ" and status_proc == "PROCESSANDO":
+            gasto_hoje += CUSTO_UNITARIO_CONSULTA
+
+    saldo_restante = max(0.0, round(limite_diario - gasto_hoje, 2))
+    return {
+        "ilimitado": False,
+        "limite_diario": round(limite_diario, 2),
+        "gasto_hoje": round(gasto_hoje, 2),
+        "saldo_restante": saldo_restante,
+    }
